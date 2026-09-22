@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vue caméra 360</title>
+<style>
+  :root {
+    --bg: #111214; --panel: #1a1c1f; --line: #2a2d31; --text: #e8e8e8;
+    --muted: #9a9ea5; --accent: #4f9cff; --warn: #e0a84a;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; height: 100vh; overflow: hidden; }
+  #stage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+    padding: 20px; min-width: 0; }
+  #frame { position: relative; box-shadow: 0 0 0 1px var(--line), 0 10px 40px rgba(0,0,0,.5); }
+  #gl { display: block; width: 100%; height: 100%; cursor: grab; }
+  #gl.dragging { cursor: grabbing; }
+  #overlay { position: absolute; inset: 0; pointer-events: none; }
+  #drop { position: absolute; inset: 20px; border: 2px dashed var(--line); border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    color: var(--muted); text-align: center; }
+  #drop.over { border-color: var(--accent); color: var(--text); }
+  #drop strong { color: var(--text); font-size: 16px; }
+  aside { width: 300px; flex-shrink: 0; background: var(--panel); border-left: 1px solid var(--line);
+    overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
+  h1 { font-size: 15px; margin: 0; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  .row { display: grid; grid-template-columns: 1fr 64px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .row label { grid-column: 1 / -1; display: flex; justify-content: space-between; color: var(--muted); margin-bottom: -4px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=number], input[type=text], select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 5px; padding: 4px 6px; font: inherit; }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; cursor: pointer; }
+  .check small { display: block; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+  button { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px;
+    padding: 5px 9px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; width: 100%; padding: 9px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid2 label { color: var(--muted); display: block; margin-bottom: 3px; }
+  .info { color: var(--muted); font-size: 12px; }
+  .info b { color: var(--text); font-weight: 600; }
+  .warn { color: var(--warn); }
+  .err { color: #ff7a6b; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(17,18,20,.94); color: var(--text); font-size: 14px; z-index: 2; }
+  .hint { color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  @media (max-width: 760px) {
+    body { flex-direction: column; height: auto; overflow: auto; }
+    #stage { height: 60vh; flex: none; padding: 16px; }
+    aside { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="loading" hidden></div>
+  <div id="frame" hidden>
+    <canvas id="gl"></canvas>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div id="drop">
+    <strong>Glissez une image 360° ici</strong>
+    <span>(équirectangulaire 2:1, par ex. Haldenstrasse8_Baar_360_zoom0.jpg)</span>
+    <button id="pick">Choisir un fichier…</button>
+    <input type="file" id="file" accept="image/*" hidden>
+  </div>
+</div>
+
+<aside>
+  <h1>Vue caméra 360</h1>
+
+  <section>
+    <h2>Source</h2>
+    <form id="linkForm">
+      <input type="text" id="link" placeholder="Lien Apple Plans (Look Around) ou « lat, lon »" autocomplete="off">
+      <div class="grid2" style="margin-top:8px">
+        <select id="zoom" title="Résolution du panorama">
+          <option value="0">16384 px (~1 min)</option>
+          <option value="1">8192 px (rapide)</option>
+          <option value="2">4096 px (aperçu)</option>
+        </select>
+        <button type="submit" id="loadBtn">Charger</button>
+      </div>
+    </form>
+    <select id="candidates" hidden title="Autres prises de vue à proximité" style="margin-top:8px"></select>
+    <p class="info" id="status"></p>
+  </section>
+
+  <section>
+    <h2>Objectif</h2>
+    <div class="row">
+      <label>Focale (équiv. 24×36) <span id="fovInfo"></span></label>
+      <input type="range" id="focal" min="10" max="200" step="1" value="24">
+      <input type="number" id="focalN" min="8" max="400" step="1" value="24">
+    </div>
+    <div class="chips" id="focalChips"></div>
+    <label class="check"><input type="checkbox" id="shiftMode" checked>
+      <span>Verticales droites<small>Garde l'appareil à l'horizontale et décentre l'objectif, comme un objectif à bascule/décentrement. Les murs restent verticaux.</small></span></label>
+  </section>
+
+  <section>
+    <h2>Orientation</h2>
+    <div class="row">
+      <label>Direction (lacet) <span>°</span></label>
+      <input type="range" id="yaw" min="-180" max="180" step="0.1" value="0">
+      <input type="number" id="yawN" step="0.1" value="0">
+    </div>
+    <div class="row" id="pitchRow">
+      <label>Inclinaison (tangage) <span>°</span></label>
+      <input type="range" id="pitch" min="-89" max="89" step="0.1" value="0">
+      <input type="number" id="pitchN" step="0.1" value="0">
+    </div>
+    <div class="row" id="shiftRow">
+      <label>Décentrement vertical <span>% hauteur</span></label>
+      <input type="range" id="shift" min="-150" max="150" step="0.5" value="0">
+      <input type="number" id="shiftN" step="0.5" value="0">
+    </div>
+    <div class="row">
+      <label>Roulis <span>°</span></label>
+      <input type="range" id="roll" min="-20" max="20" step="0.1" value="0">
+      <input type="number" id="rollN" step="0.1" value="0">
+    </div>
+    <button id="reset">Réinitialiser</button>
+  </section>
+
+  <section>
+    <h2>Cadrage</h2>
+    <div class="chips" id="ratioChips"></div>
+    <label class="check"><input type="checkbox" id="grid" checked><span>Grille (tiers + horizon)</span></label>
+  </section>
+
+  <section>
+    <h2>Export</h2>
+    <div class="grid2">
+      <div><label>Résolution</label><select id="res">
+        <option value="1K">1K</option><option value="2K">2K</option><option value="4K" selected>4K</option>
+        <option value="custom">Personnalisée</option></select></div>
+      <div><label>Format</label><select id="fmt"><option value="jpg">JPEG</option><option value="png">PNG</option></select></div>
+    </div>
+    <div id="customRow" hidden style="margin-top:8px"><label class="info">Grand côté (px)</label>
+      <input type="number" id="longSide" min="256" max="16384" step="1" value="4000"></div>
+    <p class="info" id="resInfo"></p>
+    <button class="primary" id="export" disabled>Exporter l'image</button>
+  </section>
+
+  <p class="hint">Glisser dans l'image : viser. Molette : focale. Maj + glisser : roulis.<br>
+    Formats et résolutions 1K / 2K / 4K identiques à ceux de Nano Banana : l'export reproduit exactement le cadre affiché.</p>
+</aside>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $('gl'), overlay = $('overlay'), frame = $('frame'), stage = $('stage');
+  const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false });
+  if (!gl) { $('drop').innerHTML = '<strong>WebGL2 non disponible dans ce navigateur.</strong>'; return; }
+
+  const state = { focal: 24, yaw: 0, pitch: 0, shift: 0, roll: 0, format: '3:2', ratio: [1264, 848], srcW: 0, name: 'vue' };
+  // formats Nano Banana : dimensions exactes en 1K (2K et 4K = x2 et x4)
+  const FORMATS = {
+    '1:1': [1024, 1024], '2:3': [848, 1264], '3:2': [1264, 848], '3:4': [896, 1200], '4:3': [1200, 896],
+    '4:5': [928, 1152], '5:4': [1152, 928], '9:16': [768, 1376], '16:9': [1376, 768], '21:9': [1584, 672],
+  };
+  const RES_MULT = { '1K': 1, '2K': 2, '4K': 4 };
+  const FOCALS = [14, 18, 24, 28, 35, 50, 85];
+
+  // ---------- shaders ----------
+  const vs = `#version 300 es
+    out vec2 vNdc;
+    void main() {
+      vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0;
+      vNdc = p; gl_Position = vec4(p, 0.0, 1.0);
+    }`;
+  const fs = `#version 300 es
+    precision highp float;
+    in vec2 vNdc;
+    out vec4 outColor;
+    uniform sampler2D uTex;
+    uniform float uTanH, uTanV, uShift, uYaw, uPitch, uRoll;
+    const float PI = 3.14159265358979;
+    void main() {
+      // rayon dans l'espace camera (x droite, y haut, z avant), avec decentrement de l'objectif
+      vec3 d = normalize(vec3(vNdc.x * uTanH, (vNdc.y + 2.0 * uShift) * uTanV, 1.0));
+      float c, s;
+      c = cos(uRoll);  s = sin(uRoll);  d = vec3(c*d.x - s*d.y, s*d.x + c*d.y, d.z);
+      c = cos(uPitch); s = sin(uPitch); d = vec3(d.x, c*d.y + s*d.z, -s*d.y + c*d.z);
+      c = cos(uYaw);   s = sin(uYaw);   d = vec3(c*d.x + s*d.z, d.y, -s*d.x + c*d.z);
+      vec2 uv = vec2(0.5 + atan(d.x, d.z) / (2.0 * PI), 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI);
+      // gradients sans saut a la couture 0/360 (evite une ligne floue)
+      vec2 dx = dFdx(uv), dy = dFdy(uv);
+      float u2 = fract(uv.x + 0.5);
+      float dx2 = dFdx(u2), dy2 = dFdy(u2);
+      if (abs(dx2) < abs(dx.x)) dx.x = dx2;
+      if (abs(dy2) < abs(dy.x)) dy.x = dy2;
+      outColor = textureGrad(uTex, uv, dx, dy);
+    }`;
+  function compile(type, src) {
+    const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  gl.bindVertexArray(gl.createVertexArray());
+  const U = {};
+  ['uTex','uTanH','uTanV','uShift','uYaw','uPitch','uRoll'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  const tex = gl.createTexture();
+  const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const maxRb = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0]);
+  let hasImage = false;
+
+  // ---------- optique ----------
+  const rad = d => d * Math.PI / 180;
+  const hfov = () => 2 * Math.atan(36 / (2 * state.focal));          // capteur 36 mm de large
+  const aspect = () => state.ratio[0] / state.ratio[1];
+  // pour les formats portrait, la focale se rapporte au grand cote (36 mm)
+  function tans() {
+    const a = aspect(), t = Math.tan(hfov() / 2);
+    return a >= 1 ? { h: t, v: t / a } : { h: t * a, v: t };
+  }
+
+  function draw(w, h) {
+    const t = tans();
+    gl.viewport(0, 0, w, h);
+    gl.uniform1i(U.uTex, 0);
+    gl.uniform1f(U.uTanH, t.h); gl.uniform1f(U.uTanV, t.v);
+    gl.uniform1f(U.uShift, state.shift / 100);
+    gl.uniform1f(U.uYaw, rad(state.yaw)); gl.uniform1f(U.uPitch, rad(state.pitch)); gl.uniform1f(U.uRoll, rad(state.roll));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // ---------- mise en page ----------
+  function layout() {
+    if (!hasImage) return;
+    const r = stage.getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(stage).paddingLeft) * 2;
+    const aw = r.width - pad, ah = r.height - pad, a = aspect();
+    let w = aw, h = aw / a;
+    if (h > ah) { h = ah; w = ah * a; }
+    frame.style.width = w + 'px'; frame.style.height = h + 'px';
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    overlay.width = canvas.width; overlay.height = canvas.height;
+    overlay.style.width = w + 'px'; overlay.style.height = h + 'px';
+    render();
+  }
+  let raf = 0;
+  function render() {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      if (!hasImage) return;
+      draw(canvas.width, canvas.height);
+      drawOverlay();
+      updateInfo();
+    });
+  }
+  function drawOverlay() {
+    const c = overlay.getContext('2d'), w = overlay.width, h = overlay.height;
+    c.clearRect(0, 0, w, h);
+    if (!$('grid').checked) return;
+    c.lineWidth = 1;
+    c.strokeStyle = 'rgba(255,255,255,.35)';
+    c.beginPath();
+    for (const f of [1/3, 2/3]) {
+      c.moveTo(Math.round(w*f)+.5, 0); c.lineTo(Math.round(w*f)+.5, h);
+      c.moveTo(0, Math.round(h*f)+.5); c.lineTo(w, Math.round(h*f)+.5);
+    }
+    c.stroke();
+    // horizon : ou tombe l'elevation 0 dans le cadre (si pas de roulis/tangage)
+    if (Math.abs(state.pitch) < 0.01 && Math.abs(state.roll) < 0.01) {
+      const ny = -2 * state.shift / 100;               // ndc y de l'horizon
+      if (ny > -1 && ny < 1) {
+        const y = Math.round((1 - ny) / 2 * h) + .5;
+        c.strokeStyle = 'rgba(79,156,255,.8)'; c.setLineDash([6, 5]);
+        c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); c.setLineDash([]);
+      }
+    }
+  }
+
+  // ---------- infos de resolution ----------
+  function exportSize() {
+    const m = RES_MULT[$('res').value];
+    if (m) {
+      const [w, h] = state.ratio.map(v => v * m);
+      const k = Math.min(1, maxRb / Math.max(w, h));      // securite si le GPU est limite
+      return [Math.round(w * k), Math.round(h * k)];
+    }
+    const L = Math.max(256, Math.min(+$('longSide').value || 4000, maxRb));
+    const a = aspect();
+    return a >= 1 ? [L, Math.round(L / a)] : [Math.round(L * a), L];
+  }
+  function updateInfo() {
+    const hf = hfov() * 180 / Math.PI;
+    const t = tans();
+    const vf = 2 * Math.atan(t.v) * 180 / Math.PI, hfr = 2 * Math.atan(t.h) * 180 / Math.PI;
+    $('fovInfo').textContent = `${hfr.toFixed(0)}° × ${vf.toFixed(0)}°`;
+    // densite source au centre : srcW px pour 360°. Largeur native = densite * 2*tanH (projection plane)
+    const pxPerRad = state.srcW / (2 * Math.PI);
+    const nativeW = Math.round(pxPerRad * 2 * t.h), nativeH = Math.round(pxPerRad * 2 * t.v);
+    const nativeLong = Math.max(nativeW, nativeH);
+    const [ew, eh] = exportSize();
+    const up = Math.max(ew, eh) / nativeLong;
+    $('resInfo').innerHTML =
+      `Sortie : <b>${ew} × ${eh}</b> px<br>` +
+      `Détail natif de la source pour ce cadrage : ≈ <b>${nativeW} × ${nativeH}</b> px` +
+      (up > 1.15 ? `<br><span class="warn">Agrandissement ×${up.toFixed(1)} : l'image sera plus douce que la source. Vous pouvez viser ≈ ${nativeLong} px.</span>` : '');
+  }
+
+  // ---------- controles ----------
+  const pairs = { focal: [8, 400], yaw: null, pitch: [-89, 89], shift: [-150, 150], roll: [-45, 45] };
+  function set(key, v, fromInput) {
+    if (key === 'yaw') v = ((v + 180) % 360 + 360) % 360 - 180;
+    else if (pairs[key]) v = Math.max(pairs[key][0], Math.min(pairs[key][1], v));
+    state[key] = v;
+    const r = $(key), n = $(key + 'N');
+    if (fromInput !== r) r.value = v;
+    if (fromInput !== n) n.value = +v.toFixed(key === 'focal' ? 0 : 1);
+    render();
+  }
+  for (const k of Object.keys(pairs)) {
+    $(k).addEventListener('input', e => set(k, +e.target.value, e.target));
+    $(k + 'N').addEventListener('change', e => set(k, +e.target.value, e.target));
+  }
+  FOCALS.forEach(f => {
+    const b = document.createElement('button'); b.textContent = f + ' mm';
+    b.onclick = () => set('focal', f); $('focalChips').appendChild(b);
+  });
+  Object.entries(FORMATS).forEach(([name, dims]) => {
+    const b = document.createElement('button'); b.textContent = name;
+    b.title = `${dims[0]} × ${dims[1]} (1K)`;
+    b.onclick = () => { state.format = name; state.ratio = dims; highlightRatio(); layout(); };
+    b.dataset.r = name; $('ratioChips').appendChild(b);
+  });
+  function highlightRatio() {
+    for (const b of $('ratioChips').children)
+      b.style.borderColor = b.dataset.r === state.format ? 'var(--accent)' : '';
+  }
+  highlightRatio();
+  applyShiftMode();
+
+  function applyShiftMode() {
+    const on = $('shiftMode').checked;
+    if (on && Math.abs(state.pitch) > 0.001) {
+      // convertit l'inclinaison en decentrement equivalent (meme point au centre)
+      const s = Math.tan(rad(state.pitch)) / (2 * tans().v) * 100;
+      set('pitch', 0); set('shift', s);
+    } else if (!on && Math.abs(state.shift) > 0.001) {
+      const p = Math.atan(2 * state.shift / 100 * tans().v) * 180 / Math.PI;
+      set('shift', 0); set('pitch', p);
+    }
+    $('pitchRow').hidden = on; $('shiftRow').hidden = !on;
+  }
+  $('shiftMode').addEventListener('change', applyShiftMode);
+  $('grid').addEventListener('change', render);
+  $('longSide').addEventListener('input', render);
+  $('res').addEventListener('change', () => { $('customRow').hidden = $('res').value !== 'custom'; render(); });
+  $('reset').onclick = () => { set('yaw', 0); set('pitch', 0); set('shift', 0); set('roll', 0); set('focal', 24); };
+
+  // glisser pour viser
+  let drag = null;
+  canvas.addEventListener('pointerdown', e => {
+    if (!hasImage) return;
+    drag = { x: e.clientX, y: e.clientY, roll: e.shiftKey };
+    canvas.setPointerCapture(e.pointerId); canvas.classList.add('dragging');
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const r = canvas.getBoundingClientRect(), t = tans();
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.roll) { set('roll', state.roll + dx * 0.05); return; }
+    set('yaw', state.yaw - dx / r.width * 2 * Math.atan(t.h) * 180 / Math.PI);
+    if ($('shiftMode').checked) set('shift', state.shift + dy / r.height * 100);
+    else set('pitch', state.pitch + dy / r.height * 2 * Math.atan(t.v) * 180 / Math.PI);
+  });
+  const endDrag = () => { drag = null; canvas.classList.remove('dragging'); };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    set('focal', state.focal * Math.pow(1.1, -Math.sign(e.deltaY)));
+  }, { passive: false });
+  window.addEventListener('resize', layout);
+
+  // ---------- chargement ----------
+  function loadImage(src, name, onReady) {
+    const img = new Image();
+    if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';   // image du serveur local, utilisable par WebGL
+    img.onload = () => {
+      let source = img, w = img.naturalWidth, h = img.naturalHeight;
+      if (w > maxTex) {                        // GPU trop petit : on reduit
+        const c = document.createElement('canvas');
+        c.width = maxTex; c.height = Math.round(h * maxTex / w);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        source = c; w = c.width; h = c.height;
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+      if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT,
+        Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      state.srcW = w;
+      state.name = (name || 'vue').replace(/\.[^.]+$/, '');
+      hasImage = true;
+      $('drop').hidden = true; frame.hidden = false; $('export').disabled = false;
+      if (onReady) onReady();
+      layout();
+    };
+    img.onerror = () => { $('loading').hidden = true; alert("Impossible de lire cette image."); };
+    img.src = src;
+  }
+
+  // ---------- chargement depuis un lien Apple Plans (via serveur.py) ----------
+  function setView(yaw, pitch) {
+    set('yaw', yaw); set('roll', 0);
+    if ($('shiftMode').checked) {
+      set('pitch', 0);
+      set('shift', Math.tan(rad(pitch)) / (2 * tans().v) * 100);
+    } else { set('shift', 0); set('pitch', pitch); }
+  }
+  // adresse du serveur : relative si la page vient de lui, sinon complete (page ouverte comme fichier, apercu...)
+  const API = location.origin === 'http://localhost:8360' || location.origin === 'http://127.0.0.1:8360'
+    ? '' : 'http://localhost:8360';
+  function status(html, isErr) { $('status').innerHTML = html; $('status').className = 'info' + (isErr ? ' err' : ''); }
+  async function loadFromLink(panoId) {
+    const link = $('link').value.trim();
+    if (!link) return;
+    const zoom = $('zoom').value;
+    $('loadBtn').disabled = true;
+    $('loading').hidden = false;
+    $('loading').textContent = zoom === '0'
+      ? "Téléchargement et assemblage du panorama… (jusqu'à 1 min)"
+      : "Téléchargement du panorama…";
+    status('');
+    try {
+      const qs = new URLSearchParams({ url: link, zoom });
+      if (panoId) qs.set('pano', panoId);
+      const r = await fetch(API + '/api/pano?' + qs);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || r.statusText);
+      // en changeant de date, on garde le meme cap boussole (chaque prise de vue a sa propre orientation)
+      const keepCompass = panoId && state.offset != null ? state.yaw - state.offset : null;
+      loadImage(API + '/' + data.image, `LookAround_${data.pano.date.split('/').reverse().join('-')}_${data.pano.id}`, () => {
+        $('loading').hidden = true;
+        if (keepCompass !== null) set('yaw', keepCompass + data.offset);
+        else if (data.yaw !== null) setView(data.yaw, data.pitch);
+        else setView(0, 0);
+        state.offset = data.offset;
+      });
+      status(`Prise de vue du <b>${data.pano.date}</b>, à ${data.pano.dist} m du point du lien.` +
+        (data.yaw === null ? '<br>Pas de direction dans le lien : vue par défaut.' : ''));
+      const sel = $('candidates');
+      sel.innerHTML = data.candidates.map(c =>
+        `<option value="${c.id}" ${c.id === data.pano.id ? 'selected' : ''}>${c.date} · ${c.dist} m</option>`).join('');
+      sel.hidden = data.candidates.length < 2;
+    } catch (e) {
+      $('loading').hidden = true;
+      status(e.message === 'Failed to fetch'
+        ? "Serveur injoignable. Double-cliquez sur « Lancer vue camera.bat » et laissez sa fenêtre noire ouverte, puis réessayez." : e.message, true);
+    } finally {
+      $('loadBtn').disabled = false;
+    }
+  }
+  $('linkForm').addEventListener('submit', e => { e.preventDefault(); loadFromLink(); });
+  $('candidates').addEventListener('change', e => loadFromLink(e.target.value));
+  function loadFile(f) { if (f) { state.offset = null; $('candidates').hidden = true; status(''); loadImage(URL.createObjectURL(f), f.name); } }
+  $('pick').onclick = () => $('file').click();
+  $('file').onchange = e => loadFile(e.target.files[0]);
+  ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+  document.addEventListener('dragleave', () => $('drop').classList.remove('over'));
+  document.addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); loadFile(e.dataTransfer.files[0]); });
+  const qp = new URLSearchParams(location.search).get('img');
+  if (qp) loadImage(qp, qp.split('/').pop());
+
+  // ---------- export ----------
+  $('export').onclick = () => {
+    const [ew, eh] = exportSize();
+    const pw = canvas.width, ph = canvas.height;
+    canvas.width = ew; canvas.height = eh;
+    draw(ew, eh);
+    const fmt = $('fmt').value;
+    canvas.toBlob(blob => {
+      canvas.width = pw; canvas.height = ph; render();
+      if (!blob) { alert("Export impossible à cette taille, essayez plus petit."); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${state.name}_${Math.round(state.focal)}mm_${state.yaw.toFixed(0)}deg_${ew}x${eh}.${fmt}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, fmt === 'png' ? 'image/png' : 'image/jpeg', 0.95);
+  };
+})();
+</script>
+</body>
+</html>

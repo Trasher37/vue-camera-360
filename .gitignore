@@ -1,0 +1,11 @@
+# panoramas telecharges (lourds, et images Apple)
+panos/
+*.jpg
+*.jpeg
+*.png
+*.heic
+
+# local
+.claude/
+__pycache__/
+*.pyc

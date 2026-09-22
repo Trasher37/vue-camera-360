@@ -1,0 +1,250 @@
+"""
+Serveur local pour vue_camera.html.
+
+Sert l'interface et ajoute /api/pano?url=<lien Apple Plans> qui telecharge le panorama
+Look Around le plus proche, l'assemble en image 360 equirectangulaire et renvoie
+l'orientation de la vue du lien.
+
+Lancer :  python serveur.py   puis ouvrir http://localhost:8360
+"""
+import base64
+import io
+import json
+import math
+import re
+import struct
+import sys
+import threading
+import traceback
+import urllib.parse
+import webbrowser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import requests
+from PIL import Image
+import pillow_heif
+from streetlevel import lookaround
+
+pillow_heif.register_heif_opener()
+
+PORT = 8360
+ROOT = Path(__file__).resolve().parent
+PANOS_DIR = ROOT / "panos"
+PANOS_DIR.mkdir(exist_ok=True)
+
+_auth = lookaround.Authenticator()
+_locks = {}
+_locks_guard = threading.Lock()
+
+
+# ---------- lecture du lien ----------
+
+def _parse_protobuf(buf):
+    """Decodeur protobuf minimal : {numero_champ: [valeurs]}."""
+    out, i = {}, 0
+    while i < len(buf):
+        key, i = _varint(buf, i)
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            val, i = _varint(buf, i)
+        elif wire == 1:
+            val = struct.unpack("<d", buf[i:i + 8])[0]; i += 8
+        elif wire == 2:
+            n, i = _varint(buf, i)
+            val = buf[i:i + n]; i += n
+        elif wire == 5:
+            val = struct.unpack("<f", buf[i:i + 4])[0]; i += 4
+        else:
+            raise ValueError("protobuf inattendu")
+        out.setdefault(field, []).append(val)
+    return out
+
+
+def _varint(buf, i):
+    shift = result = 0
+    while True:
+        b = buf[i]; i += 1
+        result |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return result, i
+        shift += 7
+
+
+def _latlon(text):
+    m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$", text or "")
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def parse_link(text):
+    """Renvoie dict(lat, lon, heading, pitch, target) depuis un lien Apple Plans ou 'lat, lon'."""
+    text = text.strip()
+    ll = _latlon(text)
+    if ll:
+        return {"lat": ll[0], "lon": ll[1], "heading": None, "pitch": 0.0, "target": None}
+
+    url = urllib.parse.urlparse(text)
+    q = urllib.parse.parse_qs(url.query)
+    if "_mvs" not in q and not any(k in q for k in ("coordinate", "ll", "sll", "q")):
+        # lien court (maps.apple/p/...) : on suit les redirections
+        r = requests.get(text, allow_redirects=True, timeout=15)
+        url = urllib.parse.urlparse(r.url)
+        q = urllib.parse.parse_qs(url.query)
+
+    target = None
+    for key in ("coordinate", "ll", "sll", "q"):
+        if key in q and _latlon(q[key][0]):
+            target = _latlon(q[key][0])
+            break
+
+    if "_mvs" in q:
+        mvs = q["_mvs"][0]
+        mvs += "=" * (-len(mvs) % 4)
+        state = _parse_protobuf(base64.b64decode(mvs))
+        cam = _parse_protobuf(state[1][0])
+        return {
+            "lat": cam[1][0], "lon": cam[2][0],
+            "heading": cam.get(4, [None])[0],          # cap boussole, sens horaire
+            "pitch": -cam.get(5, [0.0])[0],            # positif = vers le haut
+            "target": target,
+        }
+    if target:
+        return {"lat": target[0], "lon": target[1], "heading": None, "pitch": 0.0, "target": target}
+    raise ValueError("Lien non reconnu : il faut un lien Apple Plans (Look Around) ou des coordonnées « lat, lon ».")
+
+
+# ---------- recherche du panorama ----------
+
+def _dist(a_lat, a_lon, b_lat, b_lon):
+    return math.hypot(b_lat - a_lat, (b_lon - a_lon) * math.cos(math.radians(a_lat))) * 111_195
+
+
+def _bearing(a_lat, a_lon, b_lat, b_lon):
+    """Cap boussole (sens horaire, degres) de a vers b."""
+    dn = b_lat - a_lat
+    de = (b_lon - a_lon) * math.cos(math.radians(a_lat))
+    return math.degrees(math.atan2(de, dn)) % 360
+
+
+def nearby_panos(lat, lon):
+    tile = lookaround.get_coverage_tile_by_latlon(lat, lon)
+    panos = list(tile.panos)
+    if not panos or min(_dist(lat, lon, p.lat, p.lon) for p in panos) > 15:
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx or dy:
+                    panos += lookaround.get_coverage_tile(tile.x + dx, tile.y + dy).panos
+    panos.sort(key=lambda p: _dist(lat, lon, p.lat, p.lon))
+    return panos
+
+
+def stitch(pano, zoom):
+    out = PANOS_DIR / f"{pano.id}_z{zoom}.jpg"
+    with _locks_guard:
+        lock = _locks.setdefault(out.name, threading.Lock())
+    with lock:
+        if not out.exists():
+            print(f"  telechargement de {pano.id} (zoom {zoom})...", flush=True)
+            faces = [Image.open(io.BytesIO(lookaround.get_panorama_face(pano, f, zoom, _auth))) for f in range(6)]
+            img = lookaround.to_equirectangular(faces, pano.camera_metadata)
+            tmp = out.with_suffix(".tmp.jpg")
+            img.convert("RGB").save(tmp, quality=95)
+            tmp.replace(out)
+            print(f"  -> {out.name} {img.size}", flush=True)
+    return out
+
+
+def get_pano(params):
+    info = parse_link(params["url"])
+    zoom = max(0, min(int(params.get("zoom", 0)), 7))
+    panos = nearby_panos(info["lat"], info["lon"])
+    if not panos:
+        raise ValueError("Aucune prise de vue Look Around trouvée à cet endroit.")
+
+    wanted = params.get("pano")
+    pano = next((p for p in panos if str(p.id) == wanted), panos[0])
+    path = stitch(pano, zoom)
+
+    # Le centre de l'image assemblee regarde a l'oppose du sens de marche.
+    # pano.heading est en radians, sens anti-horaire depuis le nord.
+    # Direction dans le visualiseur = cap boussole + heading + 180.
+    heading = info["heading"]
+    if heading is None and info["target"] and _dist(pano.lat, pano.lon, *info["target"]) > 3:
+        heading = _bearing(pano.lat, pano.lon, *info["target"])
+    yaw = None
+    if heading is not None:
+        yaw = (heading + math.degrees(pano.heading) + 180 + 180) % 360 - 180
+
+    candidates = []
+    for p in panos:
+        d = _dist(info["lat"], info["lon"], p.lat, p.lon)
+        if d > 60 or len(candidates) >= 12:
+            break
+        candidates.append({"id": str(p.id), "date": p.date.strftime("%d/%m/%Y"), "dist": round(d, 1)})
+
+    return {
+        "image": f"panos/{path.name}",
+        "pano": {"id": str(pano.id), "date": pano.date.strftime("%d/%m/%Y"),
+                 "dist": round(_dist(info["lat"], info["lon"], pano.lat, pano.lon), 1)},
+        "yaw": yaw,
+        "offset": math.degrees(pano.heading) + 180,   # direction visualiseur = cap boussole + offset
+        "pitch": info["pitch"] if yaw is not None else 0.0,
+        "candidates": candidates,
+    }
+
+
+# ---------- serveur HTTP ----------
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=str(ROOT), **kw)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path == "/":
+            self.path = "/vue_camera.html"
+            return super().do_GET()
+        if u.path == "/api/pano":
+            params = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            try:
+                self._json(200, get_pano(params))
+            except Exception as e:
+                traceback.print_exc()
+                self._json(400, {"error": str(e)})
+            return
+        return super().do_GET()
+
+    def end_headers(self):
+        # autorise la page ouverte comme fichier (ou dans un apercu) a appeler le serveur
+        self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
+    def _json(self, code, data):
+        body = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        if args and "/api/" in str(args[0]):
+            super().log_message(fmt, *args)
+
+
+if __name__ == "__main__":
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:
+        # un serveur tourne deja sur ce port : on ouvre simplement l'outil
+        print(f"Le serveur tourne déjà : http://localhost:{PORT}")
+        if "--no-browser" not in sys.argv:
+            webbrowser.open(f"http://localhost:{PORT}")
+        sys.exit(0)
+    print(f"Vue caméra 360 : http://localhost:{PORT}  (Ctrl+C pour arrêter)")
+    if "--no-browser" not in sys.argv:
+        webbrowser.open(f"http://localhost:{PORT}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass

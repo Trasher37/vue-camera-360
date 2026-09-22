@@ -1,0 +1,5 @@
+streetlevel>=0.12
+pillow-heif>=1.0
+requests
+# torch / torchvision (CPU) sont requis pour l'assemblage des panoramas :
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
