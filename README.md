@@ -20,7 +20,10 @@ Transforme un panorama **Apple Plans Look Around** en photo « appareil photo »
 
 ## Installation (Windows)
 
-Python 3.10+ :
+1. Installez [Python 3.10+](https://www.python.org/downloads/) en cochant **Add python.exe to PATH**.
+2. Double-cliquez sur `Installer.bat`, qui installe toutes les dépendances (environ 1 Go avec PyTorch).
+
+Ou à la main :
 
 ```bash
 pip install -r requirements.txt
