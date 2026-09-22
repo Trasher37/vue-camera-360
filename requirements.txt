@@ -1,5 +1,17 @@
-streetlevel>=0.12
-pillow-heif>=1.0
+# Dependances utiles a la partie Apple Look Around de streetlevel.
+# streetlevel et pyequilib s'installent a part, sans leurs dependances
+# (Installer.bat s'en charge) : streetlevel tire sinon pyfrpc/pyexiv2,
+# inutiles ici et qui demandent un compilateur C++ sur les Python recents.
 requests
-# torch / torchvision (CPU) sont requis pour l'assemblage des panoramas :
+aiohttp
+numpy
+pillow
+protobuf
+pycryptodome
+pyproj
+scipy
+pillow-heif
+bd09convertor
+coordinatesconverter
+# + torch / torchvision (CPU si absents) :
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu

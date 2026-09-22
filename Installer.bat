@@ -7,6 +7,9 @@ if errorlevel 1 goto nopython
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 if errorlevel 1 goto echec
+rem sans dependances : evite pyfrpc (compilation C++) et ne touche pas a PyTorch
+python -m pip install --no-deps streetlevel pyequilib
+if errorlevel 1 goto echec
 
 rem PyTorch : on garde l'installation existante (eventuellement GPU/CUDA)
 python -c "import torch, torchvision" >nul 2>nul

@@ -27,6 +27,7 @@ Ou à la main :
 
 ```bash
 pip install -r requirements.txt
+pip install --no-deps streetlevel pyequilib
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 ```
 
