@@ -51,5 +51,9 @@ exit /b 1
 
 :fin
 echo.
-echo Installation terminee. Lancez "Lancer vue camera.bat".
+echo Creation des raccourcis "Vue camera 360" (menu Demarrer et Bureau)...
+python creer_raccourcis.py
+echo.
+echo Installation terminee. Ouvrez "Vue camera 360" depuis le menu Demarrer ou le Bureau.
+echo (Ou "Lancer vue camera.bat" pour la version avec fenetre de serveur.)
 pause

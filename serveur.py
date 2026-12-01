@@ -6,15 +6,21 @@ Sert l'interface et ajoute /api/pano?url=<lien> qui telecharge le panorama le pl
 equirectangulaire et renvoie l'orientation de la vue du lien.
 
 Lancer :  python serveur.py   puis ouvrir http://localhost:8360
+Mode app : pythonw serveur.py --app   (sans console ; ouvre une fenetre d'application Chrome
+ou Edge et s'arrete tout seul quelques minutes apres la fermeture de la fenetre)
 """
 import base64
 import io
 import json
 import math
+import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.parse
 import webbrowser
@@ -339,22 +345,35 @@ def get_pano(params):
 
 # ---------- serveur HTTP ----------
 
+_activity = {"last": time.time(), "busy": 0}
+
+
 class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
+                      ".webmanifest": "application/manifest+json", ".js": "text/javascript"}
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(ROOT), **kw)
 
     def do_GET(self):
+        _activity["last"] = time.time()
         u = urllib.parse.urlparse(self.path)
         if u.path == "/":
             self.path = "/vue_camera.html"
             return super().do_GET()
+        if u.path == "/api/ping":
+            return self._json(200, {"ok": True})
         if u.path == "/api/pano":
             params = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            _activity["busy"] += 1
             try:
                 self._json(200, get_pano(params))
             except Exception as e:
                 traceback.print_exc()
                 self._json(400, {"error": str(e)})
+            finally:
+                _activity["busy"] -= 1
+                _activity["last"] = time.time()
             return
         return super().do_GET()
 
@@ -376,18 +395,59 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
+# ---------- mode app ----------
+
+IDLE_STOP = int(os.environ.get("VUE_CAMERA_IDLE", 180))   # s sans signal de la fenetre avant arret (onglet en arriere-plan : 1 signal/min)
+
+
+def open_app_window(url):
+    """Ouvre l'outil dans une fenetre d'application Chrome ou Edge (sans barre d'adresse)."""
+    candidates = [
+        shutil.which("chrome"),
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+        shutil.which("msedge"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    for exe in candidates:
+        if exe and os.path.isfile(exe):
+            subprocess.Popen([exe, f"--app={url}"])
+            return
+    webbrowser.open(url)
+
+
+def stop_when_idle(srv):
+    while True:
+        time.sleep(15)
+        if not _activity["busy"] and time.time() - _activity["last"] > IDLE_STOP:
+            print("Fenêtre fermée : arrêt du serveur.", flush=True)
+            srv.shutdown()
+            return
+
+
 if __name__ == "__main__":
+    app = "--app" in sys.argv
+    if sys.stdout is None or sys.stderr is None:
+        # lance par pythonw (sans console) : messages dans serveur.log
+        log = open(ROOT / "serveur.log", "w", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+    url = f"http://localhost:{PORT}"
+    show = open_app_window if app else webbrowser.open
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
         # un serveur tourne deja sur ce port : on ouvre simplement l'outil
-        print(f"Le serveur tourne déjà : http://localhost:{PORT}")
+        print(f"Le serveur tourne déjà : {url}")
         if "--no-browser" not in sys.argv:
-            webbrowser.open(f"http://localhost:{PORT}")
+            show(url)
         sys.exit(0)
-    print(f"Vue caméra 360 : http://localhost:{PORT}  (Ctrl+C pour arrêter)")
+    print(f"Vue caméra 360 : {url}  (Ctrl+C pour arrêter)", flush=True)
     if "--no-browser" not in sys.argv:
-        webbrowser.open(f"http://localhost:{PORT}")
+        show(url)
+    if app:
+        threading.Thread(target=stop_when_idle, args=(srv,), daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

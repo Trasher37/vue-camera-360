@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vue caméra 360</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#111214">
 <style>
   :root {
     --bg: #111214; --panel: #1a1c1f; --line: #2a2d31; --text: #e8e8e8;
@@ -526,7 +529,7 @@
     } catch (e) {
       $('loading').hidden = true;
       status(e.message === 'Failed to fetch'
-        ? "Serveur injoignable. Double-cliquez sur « Lancer vue camera.bat » et laissez sa fenêtre noire ouverte, puis réessayez." : e.message, true);
+        ? "Serveur arrêté. Ouvrez « Vue caméra 360 » depuis le menu Démarrer ou le Bureau (ou « Lancer vue camera.bat »), puis réessayez." : e.message, true);
     } finally {
       $('loadBtn').disabled = false;
     }
@@ -560,6 +563,14 @@
     }, fmt === 'png' ? 'image/png' : 'image/jpeg', 0.95);
   };
 })();
+</script>
+<script>
+  // app installable : service worker + signal de vie pour le serveur lance en mode app
+  if (location.origin === 'http://localhost:8360' || location.origin === 'http://127.0.0.1:8360') {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    const ping = () => fetch('/api/ping', { cache: 'no-store' }).catch(() => {});
+    ping(); setInterval(ping, 20000);
+  }
 </script>
 </body>
 </html>

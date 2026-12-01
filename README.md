@@ -31,6 +31,12 @@ pip install --no-deps streetlevel pyequilib
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 ```
 
+## Utilisation comme application
+
+`Installer.bat` crée un raccourci **Vue caméra 360** dans le menu Démarrer et sur le Bureau (ou `python creer_raccourcis.py` ; `--retirer` pour les enlever). Il ouvre l'outil dans sa propre fenêtre Chrome (ou Edge), sans barre d'adresse ni console. Le serveur tourne en arrière-plan et s'arrête tout seul environ 3 minutes après la fermeture de la fenêtre. Ses messages vont dans `serveur.log`.
+
+L'outil est aussi une application web installable (menu du navigateur > Installer). Une fenêtre installée ainsi ne démarre pas le serveur : passez plutôt par le raccourci.
+
 ## Utilisation
 
 Double-cliquez sur `Lancer vue camera.bat` (ou lancez `python serveur.py`), puis ouvrez http://localhost:8360. Laissez la fenêtre du serveur ouverte pendant l'utilisation.

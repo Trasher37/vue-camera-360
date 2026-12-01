@@ -9,3 +9,9 @@ panos/
 .claude/
 __pycache__/
 *.pyc
+
+# journal du mode app
+serveur.log
+
+# icones de l app
+!icons/*.png
