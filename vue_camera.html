@@ -79,8 +79,12 @@
   <section>
     <h2>Source</h2>
     <form id="linkForm">
-      <input type="text" id="link" placeholder="Lien Apple Plans (Look Around) ou « lat, lon »" autocomplete="off">
-      <div class="grid2" style="margin-top:8px">
+      <input type="text" id="link" placeholder="Lien Apple Plans, Google Maps / Earth (Street View) ou « lat, lon »" autocomplete="off">
+      <div class="grid2" style="margin-top:8px; grid-template-columns: auto 1fr 1fr">
+        <select id="source" title="Source utilisée pour des coordonnées « lat, lon » (un lien choisit sa source tout seul)">
+          <option value="apple">Apple</option>
+          <option value="google">Google</option>
+        </select>
         <select id="zoom" title="Résolution du panorama">
           <option value="0">16384 px (~1 min)</option>
           <option value="1">8192 px (rapide)</option>
@@ -427,7 +431,7 @@
     img.src = src;
   }
 
-  // ---------- chargement depuis un lien Apple Plans (via serveur.py) ----------
+  // ---------- chargement depuis un lien Apple Plans ou Google (via serveur.py) ----------
   function setView(yaw, pitch) {
     set('yaw', yaw); set('roll', 0);
     if ($('shiftMode').checked) {
@@ -450,14 +454,14 @@
       : "Téléchargement du panorama…";
     status('');
     try {
-      const qs = new URLSearchParams({ url: link, zoom });
+      const qs = new URLSearchParams({ url: link, zoom, source: $('source').value });
       if (panoId) qs.set('pano', panoId);
       const r = await fetch(API + '/api/pano?' + qs);
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || r.statusText);
       // en changeant de date, on garde le meme cap boussole (chaque prise de vue a sa propre orientation)
       const keepCompass = panoId && state.offset != null ? state.yaw - state.offset : null;
-      loadImage(API + '/' + data.image, `LookAround_${data.pano.date.split('/').reverse().join('-')}_${data.pano.id}`, () => {
+      loadImage(API + '/' + data.image, `${data.source || 'LookAround'}_${data.pano.date.split('/').reverse().join('-')}_${data.pano.id}`, () => {
         $('loading').hidden = true;
         if (keepCompass !== null) set('yaw', keepCompass + data.offset);
         else if (data.yaw !== null) setView(data.yaw, data.pitch);

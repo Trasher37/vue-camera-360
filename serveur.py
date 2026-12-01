@@ -1,9 +1,9 @@
 """
 Serveur local pour vue_camera.html.
 
-Sert l'interface et ajoute /api/pano?url=<lien Apple Plans> qui telecharge le panorama
-Look Around le plus proche, l'assemble en image 360 equirectangulaire et renvoie
-l'orientation de la vue du lien.
+Sert l'interface et ajoute /api/pano?url=<lien> qui telecharge le panorama le plus proche
+(Apple Plans Look Around ou Google Street View, selon le lien), l'assemble en image 360
+equirectangulaire et renvoie l'orientation de la vue du lien.
 
 Lancer :  python serveur.py   puis ouvrir http://localhost:8360
 """
@@ -25,6 +25,17 @@ import requests
 from PIL import Image
 import pillow_heif
 from streetlevel import lookaround
+
+try:
+    import pyexiv2  # noqa: F401
+except ImportError:
+    # streetlevel.streetview importe pyexiv2 (ecriture EXIF) qu'on n'utilise pas et qui
+    # demande un compilateur C++ : on le remplace par un module vide.
+    import types
+    _stub = types.ModuleType("pyexiv2")
+    _stub.ImageData = object
+    sys.modules["pyexiv2"] = _stub
+from streetlevel import streetview
 
 pillow_heif.register_heif_opener()
 
@@ -110,7 +121,136 @@ def parse_link(text):
         }
     if target:
         return {"lat": target[0], "lon": target[1], "heading": None, "pitch": 0.0, "target": target}
-    raise ValueError("Lien non reconnu : il faut un lien Apple Plans (Look Around) ou des coordonnées « lat, lon ».")
+    raise ValueError("Lien non reconnu : il faut un lien Apple Plans (Look Around), Google Maps / Google Earth (Street View) ou des coordonnées « lat, lon ».")
+
+
+# ---------- liens Google (Maps / Earth) ----------
+
+def _is_google(text):
+    host = urllib.parse.urlparse(text.strip()).netloc.lower()
+    return "google." in host or host.endswith("goo.gl") or host == "g.co"
+
+
+def _earth_pano_id(data):
+    """Identifiant Street View dans le parametre data= d'un lien Google Earth (protobuf base64)."""
+    try:
+        data += "=" * (-len(data) % 4)
+        top = _parse_protobuf(base64.urlsafe_b64decode(data))
+        pid = _parse_protobuf(top[4][0])[1][0].decode()
+        return pid if re.fullmatch(r"[\w-]{10,}", pid) else None
+    except Exception:
+        return None
+
+
+def parse_google_link(text):
+    """Lien Google Maps (Street View) ou Google Earth -> dict(lat, lon, heading, pitch, pano_id)."""
+    text = text.strip()
+    if "@" not in text:
+        # lien court (maps.app.goo.gl/...) : on suit les redirections
+        r = requests.get(text, allow_redirects=True, timeout=15,
+                         headers={"User-Agent": "Mozilla/5.0"})
+        text = r.url
+        cont = urllib.parse.parse_qs(urllib.parse.urlparse(text).query).get("continue")
+        if cont:  # page de consentement Google
+            text = cont[0]
+    text = urllib.parse.unquote(text)
+
+    m = re.search(r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)((?:,-?\d+(?:\.\d+)?[a-z])*)", text)
+    if not m:
+        raise ValueError("Lien Google non reconnu : ouvrez Street View dans Google Maps ou Google Earth et copiez le lien.")
+    lat, lon = float(m.group(1)), float(m.group(2))
+    vals = {k: float(v) for v, k in re.findall(r",(-?\d+(?:\.\d+)?)([a-z])", m.group(3))}
+
+    pano_id = None
+    pm = re.search(r"!1s([^!]+)!2e\d", text)            # Google Maps : ...!3m4!1s<id>!2e0...
+    if pm:
+        pano_id = pm.group(1)
+    else:
+        dm = re.search(r"/data=([\w-]+)", text)          # Google Earth : data=<protobuf base64>
+        if dm:
+            pano_id = _earth_pano_id(dm.group(1))
+
+    heading = vals.get("h")
+    return {
+        "lat": lat, "lon": lon,
+        "heading": heading % 360 if heading is not None else None,   # cap boussole, sens horaire
+        "pitch": vals["t"] - 90 if "t" in vals else 0.0,              # t = 90 : horizontal
+        "pano_id": pano_id,
+    }
+
+
+def _sv_date(p):
+    d = p.date
+    if d is None:
+        return "date ?"
+    if hasattr(d, "strftime"):
+        return d.strftime("%d/%m/%Y")
+    return (f"{d.day:02d}/" if getattr(d, "day", None) else "") + f"{d.month:02d}/{d.year}"
+
+
+def get_google_pano(params):
+    text = params["url"]
+    ll = _latlon(text)
+    info = ({"lat": ll[0], "lon": ll[1], "heading": None, "pitch": 0.0, "pano_id": None}
+            if ll else parse_google_link(text))
+    level = 5 - max(0, min(int(params.get("zoom", 0)), 5))   # 0 = 16384 px chez Google c'est le niveau 5
+
+    linked = None
+    if info["pano_id"]:
+        linked = streetview.find_panorama_by_id(info["pano_id"])
+    if linked is None:
+        linked = streetview.find_panorama(info["lat"], info["lon"], radius=50)
+    if linked is None:
+        raise ValueError("Aucune prise de vue Street View trouvée à cet endroit.")
+
+    wanted = params.get("pano")
+    pano = linked
+    if wanted and wanted != linked.id:
+        pano = streetview.find_panorama_by_id(wanted) or linked
+
+    out = PANOS_DIR / f"gsv_{pano.id}_z{level}.jpg"
+    with _locks_guard:
+        lock = _locks.setdefault(out.name, threading.Lock())
+    with lock:
+        if not out.exists():
+            print(f"  telechargement Street View {pano.id} (niveau {level})...", flush=True)
+            img = streetview.get_panorama(pano, zoom=level, refetch=True)
+            tmp = out.with_suffix(".tmp.jpg")
+            img.convert("RGB").save(tmp, quality=95)
+            tmp.replace(out)
+            print(f"  -> {out.name} {img.size}", flush=True)
+
+    # Le centre de l'image Street View regarde vers pano.heading (radians, sens horaire depuis le nord).
+    # Direction dans le visualiseur = cap boussole - heading.
+    offset = -math.degrees(pano.heading or 0.0)
+    yaw = None
+    if info["heading"] is not None:
+        yaw = (info["heading"] + offset + 180) % 360 - 180
+
+    seen, candidates = set(), []
+    for p in [linked] + list(linked.historical) + list(linked.neighbors):
+        if p.id in seen:
+            continue
+        seen.add(p.id)
+        d = _dist(info["lat"], info["lon"], p.lat, p.lon)
+        if d <= 60:
+            candidates.append({"id": p.id, "date": _sv_date(p), "dist": round(d, 1)})
+    candidates.sort(key=lambda c: c["dist"])
+    candidates = candidates[:12]
+    if pano.id not in seen:
+        candidates.insert(0, {"id": pano.id, "date": _sv_date(pano),
+                              "dist": round(_dist(info["lat"], info["lon"], pano.lat, pano.lon), 1)})
+
+    return {
+        "source": "StreetView",
+        "image": f"panos/{out.name}",
+        "pano": {"id": pano.id, "date": _sv_date(pano),
+                 "dist": round(_dist(info["lat"], info["lon"], pano.lat, pano.lon), 1)},
+        "yaw": yaw,
+        "offset": offset,
+        "pitch": info["pitch"] if yaw is not None else 0.0,
+        "candidates": candidates,
+    }
 
 
 # ---------- recherche du panorama ----------
@@ -155,7 +295,10 @@ def stitch(pano, zoom):
 
 
 def get_pano(params):
-    info = parse_link(params["url"])
+    text = params["url"].strip()
+    if _is_google(text) or (params.get("source") == "google" and _latlon(text)):
+        return get_google_pano(params)
+    info = parse_link(text)
     zoom = max(0, min(int(params.get("zoom", 0)), 7))
     panos = nearby_panos(info["lat"], info["lon"])
     if not panos:
@@ -183,6 +326,7 @@ def get_pano(params):
         candidates.append({"id": str(p.id), "date": p.date.strftime("%d/%m/%Y"), "dist": round(d, 1)})
 
     return {
+        "source": "LookAround",
         "image": f"panos/{path.name}",
         "pano": {"id": str(pano.id), "date": pano.date.strftime("%d/%m/%Y"),
                  "dist": round(_dist(info["lat"], info["lon"], pano.lat, pano.lon), 1)},

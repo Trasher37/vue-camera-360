@@ -1,11 +1,11 @@
 # Vue caméra 360
 
-Transforme un panorama **Apple Plans Look Around** en photo « appareil photo » : perspective rectiligne, focale en mm, verticales droites (décentrement), aux formats et résolutions de Nano Banana (1K / 2K / 4K).
+Transforme un panorama **Apple Plans Look Around** ou **Google Street View** en photo « appareil photo » : perspective rectiligne, focale en mm, verticales droites (décentrement), aux formats et résolutions de Nano Banana (1K / 2K / 4K).
 
 ## Fonctionnement
 
-1. On colle un lien Apple Plans (Look Around) ou des coordonnées `lat, lon`.
-2. `serveur.py` récupère la prise de vue la plus proche avec [streetlevel](https://github.com/sk-zk/streetlevel), l'assemble en image 360° équirectangulaire et la met en cache dans `panos/`.
+1. On colle un lien Apple Plans (Look Around), un lien Google Maps ou Google Earth ouvert en Street View, ou des coordonnées `lat, lon` (le menu Apple / Google choisit alors la source).
+2. `serveur.py` récupère la prise de vue du lien (ou la plus proche) avec [streetlevel](https://github.com/sk-zk/streetlevel), l'assemble en image 360° équirectangulaire et la met en cache dans `panos/`.
 3. `vue_camera.html` reprojette la sphère en perspective (WebGL), dans la même direction que la vue du lien.
 4. On cadre, puis on exporte en JPEG ou PNG.
 
@@ -15,7 +15,7 @@ Transforme un panorama **Apple Plans Look Around** en photo « appareil photo »
 - **Verticales droites** : l'appareil reste horizontal et on décentre l'objectif (comme un objectif à décentrement).
 - **Roulis** pour redresser l'horizon.
 - **Formats** : 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9, avec les dimensions exactes de Nano Banana.
-- **Autres dates** : liste des prises de vue proches, en gardant la direction visée.
+- **Autres dates** : liste des prises de vue proches, en gardant la direction visée. Pour Google, seule la date de la prise de vue chargée est connue d'avance (« date ? » pour les voisines).
 - L'interface indique la définition réellement disponible dans la source pour le cadrage choisi.
 
 ## Installation (Windows)
@@ -41,4 +41,4 @@ On peut aussi ouvrir `vue_camera.html` seul et y glisser une image 360° équire
 
 ## Avertissement
 
-Cet outil utilise l'accès non officiel à Look Around fourni par `streetlevel`. Les images restent la propriété d'Apple. Réservez-le à un usage personnel ou de travail (repérage, références), dans le respect des conditions d'utilisation d'Apple.
+Cet outil utilise l'accès non officiel à Look Around et Street View fourni par `streetlevel`. Les images restent la propriété d'Apple et de Google. Réservez-le à un usage personnel ou de travail (repérage, références), dans le respect de leurs conditions d'utilisation.
