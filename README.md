@@ -14,7 +14,7 @@ Transforme un panorama **Apple Plans Look Around** ou **Google Street View** en 
 - **Focale** équivalente 24×36 : angle horizontal = 2·arctan(36 / 2f), calculé sur le grand côté du cadre.
 - **Verticales droites** : l'appareil reste horizontal et on décentre l'objectif (comme un objectif à décentrement).
 - **Roulis** pour redresser l'horizon.
-- **Formats** : 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9, avec les dimensions exactes de Nano Banana.
+- **Modèle** : Nano Banana, GPT Image, Muse, Seedream ou H3 Image. Les formats et résolutions proposés sont ceux du modèle, avec ses dimensions natives exactes (le cadre suit le ratio optimal du modèle).
 - **Autres dates** : liste des prises de vue proches, en gardant la direction visée. Pour Google, seule la date de la prise de vue chargée est connue d'avance (« date ? » pour les voisines).
 - L'interface indique la définition réellement disponible dans la source pour le cadrage choisi.
 
